@@ -1,0 +1,3 @@
+# Install explicitly as described in README.md; only this camera is granted access.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="414c", ATTR{idProduct}=="6572", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="414c", ATTR{idProduct}=="6573", MODE="0660", GROUP="plugdev", TAG+="uaccess"
