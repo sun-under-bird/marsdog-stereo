@@ -32,6 +32,7 @@ std::shared_ptr<StereoV4l2DirectNode::StereoFrame> StereoV4l2DirectNode::GetSter
   frame->generation = generation;
   frame->epoch = output_epoch_.load();
   frame->ready = SteadyClock::now();
+  frame->has_left_color = false;
   auto & left_image = frame->left_image;
   auto & right_image = frame->right_image;
   left_image.header.stamp = stamp;
@@ -65,7 +66,13 @@ std::shared_ptr<StereoV4l2DirectNode::StereoFrame> StereoV4l2DirectNode::GetSter
   } else {
     SplitYuyvLuma(
       source, source_size, width_, height_, stride, swap_left_right_,
-      left_image.data.data(), right_image.data.data(), left_image.data.size());
+      left_image.data.data(), right_image.data.data(), left_image.data.size(), rotate_180_);
+    if (capture_backend_ == "v4l2" && publish_left_color_ &&
+      (!skip_unsubscribed_images_ || left_color_pub_->get_subscription_count() != 0))
+    {
+      ConvertLeftColor(source, source_size, stride, stamp, frame->left_color);
+      frame->has_left_color = true;
+    }
   }
 
   conversion_timing_.Observe(mjpeg_decode_us + ElapsedUs(conversion_started));
@@ -105,10 +112,42 @@ bool StereoV4l2DirectNode::ExecutePublishFrame(std::shared_ptr<StereoFrame> fram
     left_info_pub_->publish(left_info_);
     right_info_pub_->publish(right_info_);
   }
+  if (frame->has_left_color) {PublishLeftColor(frame->left_color);}
   publish_timing_.Observe(ElapsedUs(started));
   image_ready_to_publish_timing_.Observe(ElapsedUs(frame->ready));
   published_frame_count_.fetch_add(1, std::memory_order_relaxed);
   return true;
+}
+
+void StereoV4l2DirectNode::ConvertLeftColor(
+  const uint8_t * source, std::size_t size, uint32_t stride,
+  const builtin_interfaces::msg::Time & stamp, sensor_msgs::msg::Image & image)
+{
+  const auto started = SteadyClock::now();
+  image.header.stamp = stamp;
+  image.header.frame_id = left_frame_id_;
+  image.width = static_cast<uint32_t>(width_ / 2);
+  image.height = static_cast<uint32_t>(height_);
+  image.encoding = "bgr8";
+  image.is_bigendian = false;
+  image.step = image.width * 3;
+  image.data.resize(static_cast<std::size_t>(image.step) * image.height);
+  ConvertYuyvLeftToBgr(
+    source, size, width_, height_, stride, swap_left_right_, image.data.data(),
+    image.data.size(), rotate_180_);
+  left_color_conversion_timing_.Observe(ElapsedUs(started));
+}
+
+void StereoV4l2DirectNode::PublishLeftColor(sensor_msgs::msg::Image & image)
+{
+  const auto started = SteadyClock::now();
+  if (intra_process_) {
+    left_color_pub_->publish(std::make_unique<sensor_msgs::msg::Image>(std::move(image)));
+  } else {
+    left_color_pub_->publish(image);
+  }
+  left_color_publish_timing_.Observe(ElapsedUs(started));
+  ++left_color_published_;
 }
 
 void StereoV4l2DirectNode::QueueLeftColor(const std::shared_ptr<PendingImageFrame> & raw)
@@ -161,31 +200,11 @@ void StereoV4l2DirectNode::ExecuteLeftColorLoopBody()
         ++left_color_rate_limited_;
         continue;
       }
-      image.header.stamp = raw->stamp;
-      image.header.frame_id = left_frame_id_;
-      image.width = static_cast<uint32_t>(width_ / 2);
-      image.height = static_cast<uint32_t>(height_);
-      image.encoding = "bgr8";
-      image.is_bigendian = false;
-      image.step = image.width * 3;
-      image.data.resize(static_cast<std::size_t>(image.step) * image.height);
-      const auto convert_started = SteadyClock::now();
-      ConvertYuyvLeftToBgr(
-        raw->image.data(), raw->image.size(), width_, height_, width_ * 2,
-        swap_left_right_, image.data.data(), image.data.size());
-      left_color_conversion_timing_.Observe(ElapsedUs(convert_started));
+      ConvertLeftColor(raw->image.data(), raw->image.size(), raw->stride, raw->stamp, image);
       if (running_.load() && raw->epoch == output_epoch_.load() &&
         !pipeline_fault_requested_.load())
       {
-        const auto publish_started = SteadyClock::now();
-        if (intra_process_) {
-          // Transfer ownership; never reuse color pixels still held by a subscriber.
-          left_color_pub_->publish(std::make_unique<sensor_msgs::msg::Image>(std::move(image)));
-        } else {
-          left_color_pub_->publish(image);
-        }
-        left_color_publish_timing_.Observe(ElapsedUs(publish_started));
-        ++left_color_published_;
+        PublishLeftColor(image);
       }
     }
   }
@@ -210,7 +229,8 @@ void StereoV4l2DirectNode::ExecuteQueueLatestFrame(std::shared_ptr<StereoFrame> 
 
 bool StereoV4l2DirectNode::ImageTelemetryReady(uint64_t generation) const
 {
-  return capture_backend_ != "u2sc132_usb" || telemetry_done_generation_.load() >= generation;
+  return independent_images_ || capture_backend_ != "u2sc132_usb" ||
+         telemetry_done_generation_.load() >= generation;
 }
 
 std::shared_ptr<StereoV4l2DirectNode::StereoFrame> StereoV4l2DirectNode::ExecuteConvertRawFrame(

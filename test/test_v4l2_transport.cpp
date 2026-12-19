@@ -3,6 +3,7 @@
 // Synthetic syscalls and real ROS transport. This file cannot open a camera.
 #include <gtest/gtest.h>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <atomic>
@@ -122,7 +123,7 @@ public:
 
 struct V4l2Harness
 {
-  explicit V4l2Harness(bool mjpeg = false, bool ae = false)
+  explicit V4l2Harness(bool mjpeg = false, bool ae = false, bool triplet = false)
   {
     context = std::make_shared<rclcpp::Context>();
     context->init(0, nullptr);
@@ -138,11 +139,18 @@ struct V4l2Harness
     info_sub = observer->create_subscription<sensor_msgs::msg::CameraInfo>(
       "/cam0/camera_info", rclcpp::SensorDataQoS().keep_last(64),
       [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {info.push_back(msg);});
+    if (triplet) {
+      color_sub = observer->create_subscription<sensor_msgs::msg::Image>(
+        "/cam0/image_color", rclcpp::SensorDataQoS().keep_last(64),
+        [this](sensor_msgs::msg::Image::ConstSharedPtr msg) {color.push_back(msg);});
+    }
     options.parameter_overrides(
       {
         {"capture_backend", "v4l2"}, {"pixel_format", mjpeg ? "MJPEG" : "YUYV"},
         {"image_width", 8}, {"image_height", 4}, {"usb_stop_on_error", true},
         {"apply_camera_controls", ae}, {"software_auto_exposure", ae},
+        {"publish_left_color", triplet}, {"rotate_180", triplet},
+        {"skip_unsubscribed_images", triplet},
         {"software_auto_exposure_update_interval", 1}, {"exposure_time_absolute", 100}});
     api = std::make_shared<MemoryV4l2>();
     node = camera::MakeV4l2CameraNode(options, api);
@@ -175,16 +183,17 @@ struct V4l2Harness
     return Wait(
       [this]() {
         return api->returned >= 2 && left_sub->get_publisher_count() &&
-        right_sub->get_publisher_count() && info_sub->get_publisher_count();
+        right_sub->get_publisher_count() && info_sub->get_publisher_count() &&
+        (!color_sub || color_sub->get_publisher_count());
       });
   }
   std::shared_ptr<rclcpp::Context> context;
   std::shared_ptr<rclcpp::Node> observer, node;
   std::shared_ptr<MemoryV4l2> api;
-  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr left_sub, right_sub;
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr left_sub, right_sub, color_sub;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub;
   std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor;
-  std::vector<sensor_msgs::msg::Image::ConstSharedPtr> left, right;
+  std::vector<sensor_msgs::msg::Image::ConstSharedPtr> left, right, color;
   std::vector<sensor_msgs::msg::CameraInfo::ConstSharedPtr> info;
 };
 }  // namespace
@@ -218,6 +227,50 @@ TEST(V4l2Transport, ErrorFrameReturnsBufferAndValidPaddedPixelsSurviveImmediateK
   EXPECT_EQ(test.left[0]->header.stamp, test.right[0]->header.stamp);
   EXPECT_EQ(test.left[0]->header.stamp, test.info[0]->header.stamp);
   EXPECT_EQ(test.info[0]->k[0], 0);
+}
+
+TEST(V4l2Transport, RotatedTripletsKeepEachTimestampAndChromaAcrossImmediateBufferReuse)
+{
+  V4l2Harness test(false, false, true);
+  ASSERT_TRUE(test.Ready());
+  std::vector<uint8_t> bytes(80, 253);
+  for (unsigned n = 0; n < 6; ++n) {
+    for (unsigned row = 0; row < 4; ++row) {
+      for (unsigned col = 0; col < 8; ++col) {
+        const auto index = row * 20 + col * 2;
+        bytes[index] = 40 + row * 32 + col * 3 + n;
+        bytes[index + 1] = col % 2 ? 190 : 80;
+      }
+    }
+    test.api->Feed(bytes);
+    ASSERT_TRUE(
+      test.Wait(
+        [&test, n]() {
+          return test.left.size() > n && test.right.size() > n &&
+          test.info.size() > n && test.color.size() > n;
+        }));
+    const auto & color = *test.color[n];
+    EXPECT_EQ(color.header, test.left[n]->header);
+    EXPECT_EQ(color.header.stamp, test.right[n]->header.stamp);
+    EXPECT_EQ(color.header, test.info[n]->header);
+    EXPECT_EQ(color.encoding, "bgr8");
+    EXPECT_EQ(color.step, 12U);
+    EXPECT_EQ(test.left[n]->encoding, "mono8");
+    EXPECT_EQ(test.right[n]->encoding, "mono8");
+    cv::Mat full;
+    cv::cvtColor(cv::Mat(4, 8, CV_8UC2, bytes.data(), 20), full, cv::COLOR_YUV2BGR_YUY2);
+    ASSERT_EQ(color.data.size(), 48U);
+    for (unsigned i = 0; i < 16; ++i) {
+      const auto row = 3 - i / 4;
+      const auto col = 3 - i % 4;
+      EXPECT_EQ(test.left[n]->data[i], bytes[row * 20 + 2 * (col + 4)]);
+      EXPECT_EQ(test.right[n]->data[i], bytes[row * 20 + 2 * col]);
+      for (unsigned c = 0; c < 3; ++c) {
+        EXPECT_EQ(color.data[i * 3 + c], full.at<cv::Vec3b>(row, col + 4)[c]);
+      }
+    }
+  }
+  EXPECT_EQ(test.api->returned.load(), 8U);
 }
 
 TEST(V4l2Transport, MjpegDecodesOwnedBytesAfterReturningKernelBuffer)

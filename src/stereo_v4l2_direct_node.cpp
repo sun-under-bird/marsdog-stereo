@@ -34,6 +34,7 @@ StereoV4l2DirectNode::StereoV4l2DirectNode(
   poll_timeout_ms_ = declare_parameter<int>("poll_timeout_ms", 1000);
   reconnect_delay_ms_ = declare_parameter<int>("reconnect_delay_ms", 1000);
   swap_left_right_ = declare_parameter<bool>("swap_left_right", true);
+  rotate_180_ = declare_parameter<bool>("rotate_180", false);
   apply_camera_controls_ = declare_parameter<bool>("apply_camera_controls", true);
   brightness_ = declare_parameter<int>("brightness", 50);
   contrast_ = declare_parameter<int>("contrast", 0);
@@ -105,6 +106,7 @@ StereoV4l2DirectNode::StereoV4l2DirectNode(
   imu_frame_id_ = declare_parameter<std::string>("imu_frame_id", "camera_imu_frame");
   gyro_lsb_per_deg_s_ = declare_parameter<double>("gyro_lsb_per_deg_s", 0.0);
   accel_lsb_per_g_ = declare_parameter<double>("accel_lsb_per_g", 0.0);
+  independent_images_ = declare_parameter<bool>("independent_images", false);
   vendor_timeline_.check_imu = enable_imu_;
   stop_on_imu_gap_ = declare_parameter<bool>("stop_on_imu_gap", true);
   vendor_timeline_.stop_on_imu_gap = stop_on_imu_gap_;
@@ -188,9 +190,11 @@ StereoV4l2DirectNode::StereoV4l2DirectNode(
   right_info_pub_ = create_publisher<sensor_msgs::msg::CameraInfo>(
     "/cam1/camera_info", qos);
   if (publish_left_color_) {
-    // Independent small best-effort queue: preview must not backpressure stereo/IMU.
+    // V4L2 publishes the triplet together. Native USB retains its independent preview.
+    auto color_qos = rclcpp::SensorDataQoS();
+    color_qos.keep_last(1);
     left_color_pub_ = create_publisher<sensor_msgs::msg::Image>(
-      "/cam0/image_color", rclcpp::SensorDataQoS().keep_last(1));
+      "/cam0/image_color", capture_backend_ == "v4l2" ? qos : color_qos);
   }
 
   left_info_ = GetCameraInfoValue(left_info_path, left_frame_id_);
@@ -200,6 +204,9 @@ StereoV4l2DirectNode::StereoV4l2DirectNode(
       const auto size = static_cast<std::size_t>(width_ / 2) * height_;
       frame.left_image.data.resize(size);
       frame.right_image.data.resize(size);
+      if (capture_backend_ == "v4l2" && publish_left_color_) {
+        frame.left_color.data.resize(size * 3);
+      }
     });
   if (capture_backend_ == "u2sc132_usb") {
     if (left_info_.width != static_cast<unsigned>(width_ / 2) ||
@@ -233,11 +240,12 @@ StereoV4l2DirectNode::StereoV4l2DirectNode(
         });
     }
   }
-  // Shared bounded raw slot for USB YUYV and V4L2 YUYV/MJPEG.
-  raw_pool_ = std::make_unique<BufferPool<PendingImageFrame>>(
-    publish_left_color_ ? 5 : 3, [this](auto & frame) {
-      frame.image.reserve(static_cast<std::size_t>(width_) * height_ * 2);
-    });
+  if (capture_backend_ != "v4l2" || !publish_left_color_) {
+    raw_pool_ = std::make_unique<BufferPool<PendingImageFrame>>(
+      publish_left_color_ ? 5 : 3, [this](auto & frame) {
+        frame.image.reserve(static_cast<std::size_t>(width_) * height_ * 2);
+      });
+  }
   rclcpp::PublisherOptions diagnostic_options;
   // Humble intra-process transport requires volatile durability. Retain the
   // existing latched diagnostic endpoint on DDS even in a component container.
@@ -279,7 +287,7 @@ StereoV4l2DirectNode::StereoV4l2DirectNode(
   running_.store(true);
   try {
     publisher_thread_ = std::thread(&StereoV4l2DirectNode::ExecutePublisherLoop, this);
-    if (publish_left_color_) {
+    if (publish_left_color_ && capture_backend_ == "u2sc132_usb") {
       left_color_thread_ = std::thread(&StereoV4l2DirectNode::ExecuteLeftColorLoop, this);
     }
     if (capture_backend_ == "u2sc132_usb") {
@@ -392,11 +400,20 @@ void StereoV4l2DirectNode::ExecuteValidateParameters()
   if (left_color_fps_ <= 0 || left_color_fps_ > 240) {
     throw std::invalid_argument("left_color_framerate 必须在 1～240 帧/秒范围内");
   }
-  if (publish_left_color_ && (capture_backend_ != "u2sc132_usb" ||
-    pixel_format_fourcc_ != V4L2_PIX_FMT_YUYV || width_ % 4 != 0))
+  if (independent_images_ &&
+    (capture_backend_ != "u2sc132_usb" || pixel_format_fourcc_ != V4L2_PIX_FMT_YUYV ||
+    stop_on_imu_gap_))
   {
-    throw std::invalid_argument(
-            "左目彩色要求 u2sc132_usb 后端、YUYV 格式且宽度可被 4 整除");
+    throw std::invalid_argument("independent_images needs USB YUYV and stop_on_imu_gap=false");
+  }
+  if (rotate_180_ && pixel_format_fourcc_ != V4L2_PIX_FMT_YUYV) {
+    throw std::invalid_argument("每眼旋转 180° 需要 YUYV 格式");
+  }
+  if (publish_left_color_ && (pixel_format_fourcc_ != V4L2_PIX_FMT_YUYV || width_ % 4 != 0)) {
+    throw std::invalid_argument("左目彩色要求 YUYV 格式且拼接宽度可被 4 整除");
+  }
+  if (publish_left_color_ && capture_backend_ == "v4l2") {
+    left_color_fps_ = publish_fps_ ? publish_fps_ : fps_;
   }
 }
 

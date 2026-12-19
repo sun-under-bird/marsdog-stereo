@@ -776,6 +776,70 @@ public:
     EXPECT_EQ(raw_count, 0U);
   }
 
+  void VerifyIndependentImages()
+  {
+    Start(
+      0, false, false, false, true, false, 15, false,
+      {{"stop_on_imu_gap", false}, {"independent_images", true}});
+    FeedOne(1);
+    ASSERT_TRUE(Wait([&]() {return left.size() == 1 && imu.size() == 10;}));
+    FeedOne(2, false, 33333, true);  // Standard UVC, no metadata.
+    ASSERT_TRUE(Wait([&]() {return right.size() == 2 && info.size() == 2;}));
+    for (unsigned fid = 3; fid <= 4; ++fid) {
+      auto frames = Pack(fid, false);
+      if (fid == 3) {
+        frames.front()[90] = 0xff;  // Corrupt IMU text.
+      } else {
+        auto & payload = frames.at(1);
+        payload.erase(payload.begin() + 12, payload.begin() + payload[0]);
+        payload[0] = 12;  // Lost extension, complete image bytes.
+      }
+      {
+        std::lock_guard<std::mutex> lock(replay->mutex);
+        for (auto & packet : frames) {replay->packets.push_back(std::move(packet));}
+        replay->ready.notify_one();
+      }
+      ASSERT_TRUE(
+        Wait(
+          [&]() {
+            return left.size() == fid && right.size() == fid && info.size() == fid;
+          }));
+    }
+    EXPECT_EQ(imu.size(), 10U);
+    FeedOne(5, true);
+    ASSERT_TRUE(Wait([&]() {return imu.size() == 20 && left.size() == 5;}));
+    for (auto & pair : left) {
+      EXPECT_EQ(right.count(pair.first), 1U);
+      EXPECT_EQ(info.count(pair.first), 1U);
+    }
+  }
+
+  void VerifyIndependentStall()
+  {
+    Start(
+      0, false, false, false, true, false, 15, false,
+      {{"stop_on_imu_gap", false}, {"independent_images", true}});
+    camera_test::ScopedPublishGate block("/stereo_v4l2_direct_node/imu");
+    FeedOne(1);
+    ASSERT_TRUE(Wait([&]() {return block.gate->entered.load();}));
+    for (unsigned fid = 2; fid <= 15; ++fid) {
+      FeedOne(fid);
+      ASSERT_TRUE(
+        Wait(
+          [&]() {
+            return left.size() == fid && right.size() == fid && info.size() == fid;
+          }));
+    }
+    block.gate->Release();
+    ASSERT_TRUE(
+      Wait(
+        [&]() {
+          return diagnostics["fusion_faulted"] == "false" &&
+          diagnostics.count("telemetry_queue_overflow") &&
+          diagnostics["telemetry_queue_overflow"] != "0";
+        }));
+  }
+
   void VerifyBlockedImuStillFaults()
   {
     Start();
@@ -996,6 +1060,18 @@ public:
 };
 
 }  // namespace
+
+TEST(CameraTransport, IndependentImagesWithMissingCorruptAndGappedImu)
+{
+  TransportHarness harness(false);
+  harness.VerifyIndependentImages();
+}
+
+TEST(CameraTransport, IndependentImagesWithBlockedImuAndOverflow)
+{
+  TransportHarness harness(false);
+  harness.VerifyIndependentStall();
+}
 
 TEST(CameraTransport, DdsBlockedMetadataPreservesEveryImuAndRecoversRawFifo)
 {
@@ -1236,7 +1312,7 @@ TEST(CameraTransport, InvalidColorConfigurationFailsBeforeOpeningTheSource)
     options.context(context).parameter_overrides(
     {
       {"capture_backend", variant == 0 ? "v4l2" : "u2sc132_usb"},
-      {"pixel_format", variant == 1 ? "MJPEG" : "YUYV"},
+      {"pixel_format", variant <= 1 ? "MJPEG" : "YUYV"},
       {"image_width", variant == 2 ? 6 : 8}, {"image_height", 4},
       {"apply_camera_controls", false}, {"publish_left_color", true},
       {"left_color_framerate", variant == 3 ? 0 : 15}});

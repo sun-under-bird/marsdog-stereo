@@ -211,11 +211,14 @@ class VendorPayloadAssembler
 {
 public:
   explicit VendorPayloadAssembler(
-    std::size_t max_image_bytes = kMaxUsbImageBytes, bool allow_metadata_free = false)
-  : max_image_bytes_(max_image_bytes), allow_metadata_free_(allow_metadata_free) {}
+    std::size_t max_image_bytes = kMaxUsbImageBytes, bool allow_metadata_free = false,
+    bool independent = false)
+  : max_image_bytes_(max_image_bytes), allow_metadata_free_(allow_metadata_free), independent_(
+      independent) {}
 
   void Reset()
   {
+    discard_metadata_ = false;
     frame_.image.clear();
     frame_.metadata.fill(0);
     frame_.metadata_size = 0;
@@ -297,7 +300,23 @@ private:
       frame_.first_payload_host_ns = host_ns;
     }
     const auto extension_size = header_size - 12;
-    if (extension_size != 0) {
+    // An invalid vendor extension cannot invalidate a complete YUYV image.
+    // Standard UVC header, EOF, PTS and pixel count checks remain mandatory.
+    if (independent_ && !discard_metadata_) {
+      if (extension_size != 0) {
+        const bool valid = (header_size == 255 && fragments_ < 8) ||
+          (header_size == 64 && fragments_ == 4) || (header_size == 116 && fragments_ == 8);
+        discard_metadata_ = MetadataComplete() || !valid ||
+          (!fragments_ && !frame_.image.empty()) ||
+          metadata_size_ + extension_size > frame_.metadata.size();
+      } else if (!MetadataComplete()) {
+        discard_metadata_ = true;
+      }
+      if (discard_metadata_) {frame_.metadata_size = 0;}
+    }
+    if (discard_metadata_) {
+      // Ignore remaining extension bytes until the next image.
+    } else if (extension_size != 0) {
       // The short terminal header disambiguates the two observed wire layouts.
       const bool supported_fragment = (header_size == 255 && fragments_ < 8) ||
         (header_size == 64 && fragments_ == 4) || (header_size == 116 && fragments_ == 8);
@@ -319,8 +338,9 @@ private:
     }
     frame_.image.insert(frame_.image.end(), data + header_size, data + size);
     if (!end_of_frame) {return std::nullopt;}
+    if (independent_ && !MetadataComplete()) {frame_.metadata_size = 0;}
     if (frame_.image.empty() ||
-      (!MetadataComplete() && !(allow_metadata_free_ && fragments_ == 0)))
+      (!independent_ && !MetadataComplete() && !(allow_metadata_free_ && fragments_ == 0)))
     {
       throw std::runtime_error("EOF without a complete image and vendor metadata");
     }
@@ -331,6 +351,8 @@ private:
 
   std::size_t max_image_bytes_;
   bool allow_metadata_free_;
+  bool independent_;
+  bool discard_metadata_{false};
   UsbStereoFrame frame_;
   std::size_t metadata_size_{0};
   std::size_t fragments_{0};

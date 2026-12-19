@@ -103,8 +103,8 @@ void StereoV4l2DirectNode::ExecuteTelemetryLoop()
       MarkTelemetryReady(batch->generation);
     } catch (const std::exception & error) {
       if (running_.load() && rclcpp::ok(get_node_base_interface()->get_context())) {
-        pipeline_fault_requested_.store(true);
-        PublishUsbDiagnostics(2, error.what());
+        if (!independent_images_) {pipeline_fault_requested_.store(true);}
+        PublishUsbDiagnostics(independent_images_ ? 1 : 2, error.what());
       }
     }
     batch.reset();
@@ -159,9 +159,100 @@ int64_t StereoV4l2DirectNode::MapRosTimestamp(
   return AddRosTimestampOffset(clock.Map(device_us), offset_ns);
 }
 
+// Keep the image clock independent of the newest IMU sample. Only the
+// exposure header is needed. A missing header falls back to USB receive time.
+void StereoV4l2DirectNode::ProcessIndependentYuyv(UsbStereoFrame & input)
+{
+  int64_t image_ns = input.first_payload_host_ns;
+  bool mapped = false;
+  try {
+    const std::string_view raw(
+      reinterpret_cast<const char *>(input.metadata.data()), input.metadata_size);
+    const auto start = raw.find("PTS-");
+    if (start != std::string_view::npos && start < raw.find('$', 1)) {
+      const auto value = raw.substr(start + 4);
+      const auto pts = ParseTimestampUs(value.substr(0, value.find_first_of(" $")));
+      auto clock = vendor_clock_;
+      clock.ObserveFrame(pts, pts, input.first_payload_host_ns);
+      const auto stamp = MapRosTimestamp(
+        clock, pts, static_cast<int64_t>(std::llround(camera_time_offset_ms_ * 1e6)));
+      if (stamp > last_usb_image_ns_) {
+        vendor_clock_ = clock;
+        image_ns = stamp;
+        mapped = true;
+        clock_rate_ppm_.store(clock.RatePpm());
+        clock_residual_ms_.store(clock.ResidualMs());
+        clock_fit_updates_.store(clock.Updates());
+        clock_fit_points_.store(clock.Points());
+      }
+    }
+  } catch (const std::exception &) {
+    // Invalid vendor header. The pixel buffer has already passed UVC validation.
+  }
+  if (image_ns <= last_usb_image_ns_) {image_ns = last_usb_image_ns_ + 1;}
+  last_usb_image_ns_ = image_ns;
+  usb_image_host_clock_.store(!mapped);
+  ++usb_accepted_frames_;
+  if (!ImageDemand()) {
+    ++skipped_unsubscribed_images_;
+  } else if (auto pending = raw_pool_->TryAcquire()) {
+    pending->image.swap(input.image);
+    pending->stamp = rclcpp::Time(image_ns);
+    pending->stride = static_cast<uint32_t>(width_ * 2);
+    pending->generation = ++frame_generation_;
+    pending->epoch = output_epoch_.load();
+    pending->ready = SteadyClock::now();
+    QueueRawFrame(std::move(pending));
+  } else {
+    ++image_pool_exhausted_;
+  }
+
+  // Optional telemetry is best effort. Never revoke a queued image.
+  if (!input.metadata_size) {++usb_metadata_free_frames_;}
+  if (!enable_imu_ || !mapped) {return;}
+  try {
+    const auto metadata = ParseVendorMetadata(input.metadata.data(), input.metadata_size);
+    auto batch = telemetry_pool_->TryAcquire();
+    if (!batch) {++telemetry_overflows_; return;}
+    batch->imu_count = 0;
+    batch->epoch = output_epoch_.load();
+    batch->generation = 0;
+    batch->ready = SteadyClock::now();
+    auto previous = last_usb_imu_ns_;
+    for (const auto & sample : metadata.samples) {
+      if (sample.timestamp_us <= 0 ||
+        std::abs(sample.timestamp_us - metadata.timestamp_us) >
+        vendor_timeline_.max_imu_frame_offset_us) {continue;}
+      const auto imu_stamp_ns = MapRosTimestamp(vendor_clock_, sample.timestamp_us);
+      if (imu_stamp_ns <= previous) {continue;}
+      previous = imu_stamp_ns;
+      auto & imu = batch->imu[batch->imu_count++];
+      const auto converted = ConvertImuToSi(sample, gyro_lsb_per_deg_s_, accel_lsb_per_g_);
+      imu.header.stamp = rclcpp::Time(imu_stamp_ns);
+      imu.angular_velocity.x = converted.angular_velocity[0];
+      imu.angular_velocity.y = converted.angular_velocity[1];
+      imu.angular_velocity.z = converted.angular_velocity[2];
+      imu.linear_acceleration.x = converted.linear_acceleration[0];
+      imu.linear_acceleration.y = converted.linear_acceleration[1];
+      imu.linear_acceleration.z = converted.linear_acceleration[2];
+
+    }
+    if (batch->imu_count) {
+      if (telemetry_queue_.TryPush(batch)) {last_usb_imu_ns_ = previous;} else {
+        ++telemetry_overflows_;
+      }
+    }
+  } catch (const std::exception & error) {
+    PublishUsbDiagnostics(1, error.what());
+    return;
+  }
+  PublishUsbDiagnostics(0, "Independent YUYV images and optional IMU");
+}
+
 void StereoV4l2DirectNode::ExecuteProcessUsbFrame(
   UsbStereoFrame & input, const cv::Mat & decoded_mjpeg, uint64_t mjpeg_decode_us)
 {
+  if (independent_images_) {ProcessIndependentYuyv(input); return;}
   if (pipeline_fault_requested_.load() && !pipeline_fault_latched_) {
     InvalidateFusionOutput("telemetry pipeline overflow/error; restart driver and reset fusion");
     pipeline_fault_latched_ = true;
@@ -369,7 +460,7 @@ void StereoV4l2DirectNode::ExecuteUsbCaptureLoop()
       usb_actual_product_.store(camera.ProductId());
       capture_connected_.store(true);
       usb_image_host_clock_.store(false);
-      VendorPayloadAssembler assembler(kMaxUsbImageBytes, !enable_imu_);
+      VendorPayloadAssembler assembler(kMaxUsbImageBytes, !enable_imu_, independent_images_);
       const auto incomplete_before_session = usb_incomplete_frames_.load();
       const bool yuyv = pixel_format_fourcc_ == V4L2_PIX_FMT_YUYV;
       const auto yuyv_image_bytes = static_cast<std::size_t>(width_) * height_ * 2;

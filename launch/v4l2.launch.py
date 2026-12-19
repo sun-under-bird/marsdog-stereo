@@ -41,6 +41,8 @@ def _launch_setup(context, *args, **kwargs):
         'reconnect_delay_ms': int(value('reconnect_delay_ms')),
         'usb_stop_on_error': _as_bool(value('usb_stop_on_error')),
         'swap_left_right': _as_bool(value('swap_left_right')),
+        'rotate_180': _as_bool(value('rotate_180')),
+        'publish_left_color': _as_bool(value('publish_left_color')),
         'apply_camera_controls': _as_bool(value('apply_camera_controls')),
         'brightness': int(value('brightness')),
         'contrast': int(value('contrast')),
@@ -82,6 +84,8 @@ def _launch_setup(context, *args, **kwargs):
         ('/cam0/camera_info', value('left_info_topic')),
         ('/cam1/camera_info', value('right_info_topic')),
     ]
+    if parameters['publish_left_color']:
+        remappings.append(('/cam0/image_color', value('left_color_image_topic')))
     return [Node(
         package='stereo_v4l2_camera',
         executable='stereo_v4l2_direct_node',
@@ -122,6 +126,10 @@ def generate_launch_description():
             'usb_stop_on_error', default_value='false',
             description='首次打开或采集错误后停止取流、不自动重开；VMware 检查需启用。'),
         DeclareLaunchArgument('swap_left_right', default_value='true'),
+        DeclareLaunchArgument('rotate_180', default_value='false',
+                              description='先选左右半幅，再将每眼旋转 180°，仅支持 YUYV。'),
+        DeclareLaunchArgument('publish_left_color', default_value='false',
+                              description='与双目灰度同帧发布左目 BGR8，仅支持 YUYV。'),
         DeclareLaunchArgument('apply_camera_controls', default_value='true'),
         DeclareLaunchArgument('brightness', default_value='0'),
         DeclareLaunchArgument('contrast', default_value='0'),
@@ -157,6 +165,7 @@ def generate_launch_description():
             description='当前相机不支持或不应写入的 V4L2 控件，使用逗号分隔。'),
         DeclareLaunchArgument('left_image_topic', default_value='/cam0/image_raw'),
         DeclareLaunchArgument('right_image_topic', default_value='/cam1/image_raw'),
+        DeclareLaunchArgument('left_color_image_topic', default_value='/cam0/image_color'),
         DeclareLaunchArgument('left_info_topic', default_value='/cam0/camera_info'),
         DeclareLaunchArgument('right_info_topic', default_value='/cam1/camera_info'),
         DeclareLaunchArgument('left_frame_id', default_value='cam0'),

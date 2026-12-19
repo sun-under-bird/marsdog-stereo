@@ -30,6 +30,8 @@ def generate_launch_description():
         'publish_left_color': ('false', bool),
         'left_color_framerate': ('15', int),
         'swap_left_right': ('false', bool),
+        'rotate_180': ('false', bool),
+        'independent_images': ('false', bool),
         'enable_imu': ('false', bool),
         'gyro_lsb_per_deg_s': ('0.0', float),
         'accel_lsb_per_g': ('0.0', float),

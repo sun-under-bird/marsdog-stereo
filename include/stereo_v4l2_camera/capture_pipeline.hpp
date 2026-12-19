@@ -158,10 +158,26 @@ inline void ExtractYuyvLuma(const uint8_t * source, uint8_t * output, uint32_t c
   }
 }
 
+// Reverse the Y samples as they are extracted. Keep chroma pairs intact in the source.
+inline void ExtractReversedYuyvLuma(const uint8_t * source, uint8_t * output, uint32_t count)
+{
+  uint32_t col = 0;
+#if defined(__ARM_NEON)
+  for (; col + 16 <= count; col += 16) {
+    const auto y = vrev64q_u8(vld2q_u8(source + col * 2).val[0]);
+    vst1q_u8(output + count - col - 16, vextq_u8(y, y, 8));
+  }
+#endif
+  for (; col < count; ++col) {
+    output[count - col - 1] = source[col * 2];
+  }
+}
+
 // No color conversion, resampling, or alteration of the camera's luminance bytes.
 inline void SplitYuyvLuma(
   const uint8_t * source, std::size_t source_size, uint32_t width, uint32_t height,
-  uint32_t stride, bool swap, uint8_t * left, uint8_t * right, std::size_t output_size)
+  uint32_t stride, bool swap, uint8_t * left, uint8_t * right, std::size_t output_size,
+  bool rotate_180 = false)
 {
   if (!source || !left || !right || width < 2 || width % 2 || height == 0 ||
     stride < uint64_t(width) * 2 || source_size < uint64_t(stride) * height ||
@@ -175,10 +191,14 @@ inline void SplitYuyvLuma(
     const auto * second = first + std::size_t(half) * 2;
     const auto * left_source = swap ? second : first;
     const auto * right_source = swap ? first : second;
-    auto * left_row = left + std::size_t(row) * half;
-    auto * right_row = right + std::size_t(row) * half;
-    ExtractYuyvLuma(left_source, left_row, half);
-    ExtractYuyvLuma(right_source, right_row, half);
+    const auto offset = std::size_t(rotate_180 ? height - row - 1 : row) * half;
+    if (rotate_180) {
+      ExtractReversedYuyvLuma(left_source, left + offset, half);
+      ExtractReversedYuyvLuma(right_source, right + offset, half);
+    } else {
+      ExtractYuyvLuma(left_source, left + offset, half);
+      ExtractYuyvLuma(right_source, right + offset, half);
+    }
   }
 }
 

@@ -39,6 +39,36 @@ class V4l2LaunchTests(unittest.TestCase):
         self.assertTrue(parameters['swap_left_right'])
         self.assertTrue(parameters['apply_camera_controls'])
         self.assertFalse(parameters['usb_stop_on_error'])
+        self.assertFalse(parameters['rotate_180'])
+        self.assertFalse(parameters['publish_left_color'])
+
+    def test_rotated_color_is_opt_in_and_remappable(self):
+        node = self.node(rotate_180='true', publish_left_color='true',
+                         left_color_image_topic='/left/bgr')
+        self.assertTrue(node['parameters'][0]['rotate_180'])
+        self.assertTrue(node['parameters'][0]['publish_left_color'])
+        self.assertIn(('/cam0/image_color', '/left/bgr'), node['remappings'])
+
+    def test_u2sc132_profile_defaults_and_manual_eye_order(self):
+        path = FILENAME.with_name('u2sc132_180.launch.py')
+        spec = importlib.util.spec_from_file_location('u2sc132_launch', path)
+        profile = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(profile)
+        for swap in ('true', 'false'):
+            context = LaunchContext()
+            context.launch_configurations['swap_left_right'] = swap
+            for action in profile.generate_launch_description().entities:
+                if isinstance(action, DeclareLaunchArgument):
+                    action.execute(context)
+            params = self.node(**context.launch_configurations)['parameters'][0]
+            self.assertEqual((params['image_width'], params['image_height']), (1280, 480))
+            self.assertEqual((params['pixel_format'], params['framerate']), ('YUYV', 15))
+            self.assertEqual(params['swap_left_right'], swap == 'true')
+            self.assertTrue(params['rotate_180'] and params['publish_left_color'])
+            self.assertTrue(params['reliable_qos'])
+            self.assertFalse(params['apply_camera_controls'])
+            self.assertEqual(params['left_camera_info_file'], '')
+            self.assertEqual(params['right_camera_info_file'], '')
 
     def test_error_stop_is_forwarded_as_a_boolean(self):
         self.assertIs(self.node(usb_stop_on_error='true')['parameters'][0]['usb_stop_on_error'],

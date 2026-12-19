@@ -74,6 +74,8 @@ private:
     SteadyClock::time_point ready{};
     sensor_msgs::msg::Image left_image;
     sensor_msgs::msg::Image right_image;
+    sensor_msgs::msg::Image left_color;
+    bool has_left_color{false};
   };
 
   struct PendingImageFrame
@@ -153,6 +155,11 @@ private:
   void ExecuteUpdateSoftwareAutoExposure(const StereoFrame & frame);
 
   bool ExecutePublishFrame(std::shared_ptr<StereoFrame> frame);
+
+  void ConvertLeftColor(
+    const uint8_t * source, std::size_t size, uint32_t stride,
+    const builtin_interfaces::msg::Time & stamp, sensor_msgs::msg::Image & image);
+  void PublishLeftColor(sensor_msgs::msg::Image & image);
 
   void QueueLeftColor(const std::shared_ptr<PendingImageFrame> & raw);
 
@@ -242,6 +249,7 @@ private:
   int poll_timeout_ms_{1000};
   int reconnect_delay_ms_{1000};
   bool swap_left_right_{true};
+  bool rotate_180_{false};
   bool apply_camera_controls_{true};
   int brightness_{50};
   int contrast_{0};
@@ -343,6 +351,8 @@ private:
   std::string capture_backend_;
   std::unique_ptr<UsbCaptureSource> usb_source_;
   bool enable_imu_{false};
+  bool independent_images_{false};
+  void ProcessIndependentYuyv(UsbStereoFrame & input);
   std::string usb_serial_;
   int usb_transfer_count_{16};
   int usb_queue_capacity_{256};

@@ -589,10 +589,13 @@ void StereoV4l2DirectNode::ExecuteCaptureLoopBody()
         const auto stamp = GetFrameTimestampValue(buffer);
         const auto * source = static_cast<const uint8_t *>(buffers_[buffer.index].start);
         const auto generation = ++frame_generation_;
-        if (software_auto_exposure_) {
-          // AE must meter at capture cadence, independently of output selection.
+        if (!software_auto_exposure_ && !ImageDemand()) {
+          ++skipped_unsubscribed_images_;
+        } else if (software_auto_exposure_ || publish_left_color_) {
+          // Read the mmap buffer directly into owned output messages. No raw-frame
+          // copy or independent preview queue for a synchronized V4L2 triplet.
           frame = GetStereoFrameValue(source, buffer.bytesused, stamp, generation, bytes_per_line_);
-        } else if (ImageDemand()) {
+        } else {
           raw = raw_pool_->TryAcquire();
           if (raw) {
             raw->image.assign(source, source + buffer.bytesused);
@@ -602,14 +605,14 @@ void StereoV4l2DirectNode::ExecuteCaptureLoopBody()
             raw->epoch = output_epoch_.load();
             raw->ready = SteadyClock::now();
           } else {++image_pool_exhausted_;}
-        } else {++skipped_unsubscribed_images_;}
+        }
       } else {
         ++v4l2_rejected_frames_;
         RCLCPP_WARN_THROTTLE(
           get_logger(), *get_clock(), 30000, "[采集] 丢弃 V4L2 错误帧（flags=0x%x，bytes=%u）；累计数见状态摘要",
           buffer.flags, buffer.bytesused);
       }
-      // Return mmap storage before decoding/converting queued frames or DDS work.
+      // Only owned pixels survive QBUF. Never wait for DDS with a kernel buffer held.
       if (ExecuteIoctl(fd_, VIDIOC_QBUF, &buffer) < 0) {
         RCLCPP_WARN(get_logger(), "[采集] VIDIOC_QBUF 失败：%s", std::strerror(errno));
         restart_required = true;

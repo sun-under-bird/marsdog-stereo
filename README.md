@@ -7,9 +7,44 @@
 | 文件 | 用途 |
 | --- | --- |
 | `v4l2.launch.py` | 常规 V4L2 采集，发布左右原图和 CameraInfo |
+| `u2sc132_180.launch.py` | U2SC132 以 1280×480、15 fps 采集，按半幅裁剪并各旋转 180°，同步发布双目灰度和左目彩色 |
 | `usb.launch.py` | U2SC132 原生 USB 采集，支持厂家扩展、左目彩色和可选 IMU |
 | `usb_vmware.launch.py` | 原生 USB 的 VMware 入口，要求 USB3，取流出错后停止采集 |
 | `usb_rectified.launch.py` | 原生 USB 采集并调用 `image_proc` 发布校正图，默认要求加载标定 |
+
+## U2SC132 三路图像
+
+在当前鲁班猫板上，独立工作区为 `~/marsdog-stereo-rot180`，源码在其 `src/` 中。原来的 `~/marsdog-stereo` 保持原样。在相机空闲时打开新终端运行以下命令。
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/marsdog-stereo-rot180/install/local_setup.bash
+ros2 launch stereo_v4l2_camera u2sc132_180.launch.py
+```
+
+| 话题 | 每帧内容 | frame_id |
+| --- | --- | --- |
+| `/cam0/image_raw` | 左目 640×480，mono8 | cam0 |
+| `/cam1/image_raw` | 右目 640×480，mono8 | cam1 |
+| `/cam0/image_color` | 左目 640×480，bgr8 | cam0 |
+
+每组图像与 `/cam0/camera_info`、`/cam1/camera_info` 共用采集时间戳。新入口使用 Reliable，队列深度为 6。需要完整接收三路大图时，订阅端也使用 Reliable。默认按订阅需求转换，没有彩色订阅时会跳过彩色转换。需要持续发布全部图像时追加 `skip_unsubscribed_images:=false`。
+
+- 默认使用这台相机的 `/dev/v4l/by-id/usb-Camera_Vendor_U2SC132_00.00.01-video-index0`。设备路径不同可追加 `video_device:=/dev/video0`，先核对实际采集节点。
+- `swap_left_right:=true` 选择原拼接帧的后半幅作为 cam0，前半幅作为 cam1。若安装方向对应相反镜头，追加 `swap_left_right:=false`。灰度和彩色始终使用同一个 cam0。单眼旋转由 `rotate_180` 独立控制。
+- 默认不写入曝光、白平衡等相机控件，采集出错时停止取流。按 Ctrl+C 退出。使用 V4L2 无需修改原生 USB 权限。
+- 默认发布未标定的 CameraInfo（K 为零）。用于深度或定位前，提供与**旋转后图像**、实际镜头顺序和每眼尺寸匹配的 `left_camera_info_file`、`right_camera_info_file`，并设置 `require_camera_calibration:=true`。驱动不会改写标定矩阵或 TF。
+
+使用当前工作区源码重新编译时，打开新终端执行以下命令。
+
+```bash
+cd ~/marsdog-stereo-rot180
+source /opt/ros/humble/setup.bash
+CMAKE_BUILD_PARALLEL_LEVEL=2 MAKEFLAGS=-j2 colcon build --base-paths src \
+  --packages-select stereo_v4l2_camera --executor sequential \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+  -DSTEREO_CAMERA_BUILD_TRANSPORT_TESTS=ON
+```
 
 ## 编译
 

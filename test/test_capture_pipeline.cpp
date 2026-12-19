@@ -33,6 +33,30 @@ TEST(CapturePipeline, YuyvPreservesEveryLumaByteIncludingPaddingAndSwap)
   }
 }
 
+TEST(CapturePipeline, RotatesEachEyeIndependentlyIncludingNeonBlocksTailAndPadding)
+{
+  for (unsigned half : {2U, 16U, 35U, 640U}) {
+    const unsigned stride = half * 4 + 12;
+    constexpr unsigned height = 3;
+    std::vector<uint8_t> input(stride * height, 253), left(half * height), right(half * height);
+    for (unsigned row = 0; row < height; ++row) {
+      for (unsigned col = 0; col < half * 2; ++col) {
+        input[row * stride + col * 2] = (row * 37 + col) % 127 + (col >= half ? 128 : 0);
+      }
+    }
+    for (bool swap : {false, true}) {
+      camera::SplitYuyvLuma(
+        input.data(), input.size(), half * 2, height, stride, swap,
+        left.data(), right.data(), left.size(), true);
+      for (unsigned i = 0; i < left.size(); ++i) {
+        const auto src = (height - 1 - i / half) * stride + (half - 1 - i % half) * 2;
+        EXPECT_EQ(left[i], input[src + (swap ? half * 2 : 0)]);
+        EXPECT_EQ(right[i], input[src + (swap ? 0 : half * 2)]);
+      }
+    }
+  }
+}
+
 TEST(CapturePipeline, RejectsTruncatedAndUndersizedImagesBeforeWriting)
 {
   std::vector<uint8_t> input(32), output(8, 42);

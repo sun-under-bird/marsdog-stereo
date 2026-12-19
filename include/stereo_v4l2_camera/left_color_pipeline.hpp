@@ -20,7 +20,8 @@ namespace stereo_v4l2_camera
 // stays immutable so the gray and color workers can share the same pool lease.
 inline void ConvertYuyvLeftToBgr(
   const uint8_t * source, std::size_t source_size, uint32_t width, uint32_t height,
-  uint32_t stride, bool swap, uint8_t * output, std::size_t output_size)
+  uint32_t stride, bool swap, uint8_t * output, std::size_t output_size,
+  bool rotate_180 = false)
 {
   if (!source || !output || width < 4 || width % 4 || height == 0 ||
     width > std::numeric_limits<int>::max() || height > std::numeric_limits<int>::max() ||
@@ -34,6 +35,8 @@ inline void ConvertYuyvLeftToBgr(
   const cv::Mat yuyv(height, half, CV_8UC2, const_cast<uint8_t *>(left), stride);
   cv::Mat bgr(height, half, CV_8UC3, output);
   cv::cvtColor(yuyv, bgr, cv::COLOR_YUV2BGR_YUY2);
+  // Flipping packed YUYV pixels would exchange U and V within each pair.
+  if (rotate_180) {cv::flip(bgr, bgr, -1);}
 }
 }  // namespace stereo_v4l2_camera
 #endif  // STEREO_V4L2_CAMERA__LEFT_COLOR_PIPELINE_HPP_
