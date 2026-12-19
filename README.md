@@ -9,8 +9,25 @@
 | `v4l2.launch.py` | 常规 V4L2 采集，发布左右原图和 CameraInfo |
 | `u2sc132_180.launch.py` | U2SC132 以 1280×480、15 fps 采集，按半幅裁剪并各旋转 180°，同步发布双目灰度和左目彩色 |
 | `usb.launch.py` | U2SC132 原生 USB 采集，支持厂家扩展、左目彩色和可选 IMU |
+| `usb333_imu.launch.xml` | USB333 独立发布图像和 IMU，需指定左右标定文件 |
 | `usb_vmware.launch.py` | 原生 USB 的 VMware 入口，要求 USB3，取流出错后停止采集 |
 | `usb_rectified.launch.py` | 原生 USB 采集并调用 `image_proc` 发布校正图，默认要求加载标定 |
+
+## USB333 独立图像发布
+
+使用 USB 3.0 连接相机。先编译并加载本工作区环境，再把下方两个路径换成当前设备的 ROS CameraInfo 标定文件。每眼 640×480，cam0 对应后半幅，cam1 对应前半幅，每眼旋转 180°。标定必须匹配此顺序和方向。
+
+```bash
+ros2 launch stereo_v4l2_camera usb333_imu.launch.xml \
+  left_camera_info_file:=/path/to/cam0.yaml \
+  right_camera_info_file:=/path/to/cam1.yaml
+```
+
+该入口使用原生 USB、YUYV 1280×480、15 fps、4 个并发请求。订阅两路灰度、左目彩色和 CameraInfo 的话题见下表。IMU 为 `/camera/imu/data_raw`，厂家原文为 `/camera/vendor_metadata`。
+
+`independent_images:=true` 配合 `stop_on_imu_gap:=false`，完整图像无需等待 IMU 发布。IMU 缺失、解析异常或队列阻塞时仍发布可用图像。图像优先使用厂家帧时间戳，时间戳不可用时回退到主机接收时间。USB 断连或图像不完整仍会影响出流。默认通用入口保留原有保护。
+
+此配置使用诊断换算值 8.2 LSB/(°/s)、1024 LSB/g。用于惯性融合前须确认固件量程、时间同步和外参，并单独检查 IMU 连续性。
 
 ## U2SC132 三路图像
 

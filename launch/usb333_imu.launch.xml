@@ -1,0 +1,34 @@
+<launch>
+  <arg name="right_camera_info_file"/>
+  <arg name="left_camera_info_file"/>
+  <!-- USB333 diagnostic IMU scales from the local ICM-45686 reset profile.
+       Verify firmware ranges before using the SI values for fusion. -->
+  <include file="$(find-pkg-share stereo_v4l2_camera)/launch/usb.launch.py">
+    <arg name="pixel_format" value="YUYV"/>
+    <arg name="image_width" value="1280"/>
+    <arg name="image_height" value="480"/>
+    <arg name="framerate" value="15"/>
+    <arg name="enable_imu" value="true"/>
+    <arg name="stop_on_imu_gap" value="false"/>
+    <arg name="independent_images" value="true"/>
+    <arg name="gyro_lsb_per_deg_s" value="8.2"/>
+    <arg name="accel_lsb_per_g" value="1024.0"/>
+    <arg name="imu_qos_depth" value="256"/>
+    <arg name="publish_vendor_metadata" value="true"/>
+    <arg name="swap_left_right" value="true"/>
+    <arg name="rotate_180" value="true"/>
+    <arg name="publish_left_color" value="true"/>
+    <arg name="skip_unsubscribed_images" value="true"/>
+    <arg name="usb_require_usb3" value="true"/>
+    <arg name="usb_transfer_count" value="4"/>
+    <arg name="usb_stop_on_error" value="true"/>
+    <arg name="usb_startup_timeout_ms" value="15000"/>
+    <arg name="usb_clock_sync" value="true"/>
+    <arg name="reliable_qos" value="true"/>
+    <arg name="qos_depth" value="6"/>
+    <arg name="status_log_interval_sec" value="3.0"/>
+    <arg name="left_camera_info_file" value="$(var left_camera_info_file)"/>
+    <arg name="right_camera_info_file" value="$(var right_camera_info_file)"/>
+    <arg name="require_camera_calibration" value="true"/>
+  </include>
+</launch>
