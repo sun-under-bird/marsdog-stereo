@@ -46,7 +46,7 @@ camera_profile_arguments=()
 if [[ -n "$camera_profile_output" ]]; then
   mapfile -t camera_profile_arguments <<< "$camera_profile_output"
 fi
-camera_command=(ros2 launch stereo_v4l2_camera usb_rectified.launch.py
+camera_command=(ros2 launch "$camera_share/config/rectify.py"
   "${camera_ros_arguments[@]}" "${camera_profile_arguments[@]}")
 camera_fixed_gain=0
 camera_usb_serial="${CAMERA_USB_SERIAL:-}"

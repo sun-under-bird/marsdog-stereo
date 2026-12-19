@@ -5,13 +5,14 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument
 
 
-FILENAME = Path(__file__).resolve().parents[1] / 'launch' / 'v4l2.launch.py'
+FILENAME = Path(__file__).resolve().parents[1] / 'config' / 'v4l2_driver.py'
 SPEC = importlib.util.spec_from_file_location('v4l2_launch', FILENAME)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
@@ -49,18 +50,14 @@ class V4l2LaunchTests(unittest.TestCase):
         self.assertTrue(node['parameters'][0]['publish_left_color'])
         self.assertIn(('/cam0/image_color', '/left/bgr'), node['remappings'])
 
-    def test_u2sc132_profile_defaults_and_manual_eye_order(self):
-        path = FILENAME.with_name('u2sc132_180.launch.py')
-        spec = importlib.util.spec_from_file_location('u2sc132_launch', path)
-        profile = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(profile)
+    def test_usb333_image_defaults_and_manual_eye_order(self):
+        path = FILENAME.parents[1] / 'launch' / 'usb333_image.launch.xml'
+        root = ET.parse(path).getroot()
+        defaults = {a.get('name'): a.get('default') for a in root.findall('arg')}
+        self.assertIn('USB333', defaults['video_device'])
+        self.assertTrue(root.find('include').get('file').endswith('/config/v4l2_driver.py'))
         for swap in ('true', 'false'):
-            context = LaunchContext()
-            context.launch_configurations['swap_left_right'] = swap
-            for action in profile.generate_launch_description().entities:
-                if isinstance(action, DeclareLaunchArgument):
-                    action.execute(context)
-            params = self.node(**context.launch_configurations)['parameters'][0]
+            params = self.node(**dict(defaults, swap_left_right=swap))['parameters'][0]
             self.assertEqual((params['image_width'], params['image_height']), (1280, 480))
             self.assertEqual((params['pixel_format'], params['framerate']), ('YUYV', 15))
             self.assertEqual(params['swap_left_right'], swap == 'true')

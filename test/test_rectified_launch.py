@@ -18,7 +18,7 @@ from launch.substitutions import TextSubstitution
 
 SHARE = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    'rectified_launch', SHARE/'launch/usb_rectified.launch.py')
+    'rectified_launch', SHARE/'config/rectify.py')
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 

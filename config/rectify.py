@@ -22,7 +22,7 @@ def generate_launch_description():
         ),
     ]
     driver = IncludeLaunchDescription(PythonLaunchDescriptionSource(PathJoinSubstitution([
-        FindPackageShare('stereo_v4l2_camera'), 'launch', 'usb.launch.py',
+        FindPackageShare('stereo_v4l2_camera'), 'config', 'usb_driver.py',
     ])))
     rectifiers = []
     for eye in ('left', 'right'):

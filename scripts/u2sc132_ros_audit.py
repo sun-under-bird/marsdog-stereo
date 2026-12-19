@@ -596,7 +596,7 @@ def start(args):
     if not args.setup or not Path(args.setup).is_file():
         raise RuntimeError('source the current camera install/setup.bash first')
     args.setup = Path(args.setup).resolve()
-    launch = prefix / 'share/stereo_v4l2_camera/launch/usb.launch.py'
+    launch = prefix / 'share/stereo_v4l2_camera/config/usb_driver.py'
     if 'publish_left_color' not in launch.read_text():
         raise RuntimeError('selected overlay does not include left-color support')
     before = device_state(args.serial)

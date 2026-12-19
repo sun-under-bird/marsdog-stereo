@@ -3,7 +3,7 @@
   <arg name="left_camera_info_file"/>
   <!-- USB333 diagnostic IMU scales from the local ICM-45686 reset profile.
        Verify firmware ranges before using the SI values for fusion. -->
-  <include file="$(find-pkg-share stereo_v4l2_camera)/launch/usb.launch.py">
+  <include file="$(find-pkg-share stereo_v4l2_camera)/config/usb_driver.py">
     <arg name="pixel_format" value="YUYV"/>
     <arg name="image_width" value="1280"/>
     <arg name="image_height" value="480"/>

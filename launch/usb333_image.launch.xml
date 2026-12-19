@@ -1,0 +1,20 @@
+<launch>
+  <arg name="video_device" default="/dev/v4l/by-id/usb-Camera_Vendor_USB333_00.00.01-video-index0"/>
+  <arg name="image_width" default="1280"/>
+  <arg name="image_height" default="480"/>
+  <arg name="pixel_format" default="YUYV"/>
+  <arg name="framerate" default="15"/>
+  <arg name="publish_framerate" default="0"/>
+  <arg name="swap_left_right" default="true"/>
+  <arg name="rotate_180" default="true"/>
+  <arg name="publish_left_color" default="true"/>
+  <arg name="skip_unsubscribed_images" default="true"/>
+  <arg name="apply_camera_controls" default="false"/>
+  <arg name="usb_stop_on_error" default="true"/>
+  <arg name="reliable_qos" default="true"/>
+  <arg name="qos_depth" default="6"/>
+  <arg name="left_camera_info_file" default=""/>
+  <arg name="right_camera_info_file" default=""/>
+  <arg name="require_camera_calibration" default="false"/>
+  <include file="$(find-pkg-share stereo_v4l2_camera)/config/v4l2_driver.py"/>
+</launch>
